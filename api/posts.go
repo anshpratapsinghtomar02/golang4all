@@ -69,7 +69,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		if options.paginated || options.search != "" {
 			handleFilteredPosts(w, r, options, db.Pool.Query)
 		} else {
-			handleGetPosts(w, r)
+			handleGetPosts(w, r, db.Pool.Query)
 		}
 	case http.MethodPost:
 		handleCreatePost(w, r)
@@ -82,8 +82,8 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func handleGetPosts(w http.ResponseWriter, r *http.Request) {
-	rows, err := db.Pool.Query(r.Context(),
+func handleGetPosts(w http.ResponseWriter, r *http.Request, query func(context.Context, string, ...any) (pgx.Rows, error)) {
+	rows, err := query(r.Context(),
 		`SELECT id, title, slug, content, section, image_url, created_at, updated_at
 		 FROM posts WHERE published = true ORDER BY created_at DESC`)
 	if err != nil {
@@ -102,6 +102,11 @@ func handleGetPosts(w http.ResponseWriter, r *http.Request) {
 		posts = append(posts, p)
 	}
 
+	if err := rows.Err(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "row iteration failed")
+		return
+	}
+	w.Header().Set("Cache-Control", publicPostsCacheControl)
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(posts)
 }
@@ -195,10 +200,11 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 }
 
 const (
-	defaultPostsLimit   = 20
-	maxPostsLimit       = 100
-	maxPostsOffset      = 1000000
-	maxPostsSearchBytes = 200
+	publicPostsCacheControl = "public, max-age=0, s-maxage=30, stale-while-revalidate=60"
+	defaultPostsLimit       = 20
+	maxPostsLimit           = 100
+	maxPostsOffset          = 1000000
+	maxPostsSearchBytes     = 200
 )
 
 type publicPostsOptions struct {
@@ -290,6 +296,7 @@ func handleFilteredPosts(w http.ResponseWriter, r *http.Request, options publicP
 		return
 	}
 
+	w.Header().Set("Cache-Control", publicPostsCacheControl)
 	w.WriteHeader(http.StatusOK)
 	if !options.paginated {
 		// Search alone retains the legacy unpaged response shape.
