@@ -3,10 +3,12 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -106,10 +108,30 @@ func handleGetPosts(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(posts)
 }
 
+// maxPostBodyBytes limits the complete JSON request (Markdown and metadata) to 1 MiB.
+const maxPostBodyBytes = 1 << 20
+
+func decodePost(w http.ResponseWriter, r *http.Request, post *BlogPost) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPostBodyBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "request body exceeds 1 MB limit")
+		} else {
+			writeErr(w, http.StatusBadRequest, "invalid body")
+		}
+		return false
+	}
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(post); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return false
+	}
+	return true
+}
+
 func handleCreatePost(w http.ResponseWriter, r *http.Request) {
 	var post BlogPost
-	if err := json.NewDecoder(r.Body).Decode(&post); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid body")
+	if !decodePost(w, r, &post) {
 		return
 	}
 	if post.Title == "" || post.Slug == "" || post.Content == "" || post.Section == "" {
@@ -135,8 +157,7 @@ func handleCreatePost(w http.ResponseWriter, r *http.Request) {
 
 func handleUpdatePost(w http.ResponseWriter, r *http.Request, queryRow func(context.Context, string, ...any) pgx.Row) {
 	var post BlogPost
-	if err := json.NewDecoder(r.Body).Decode(&post); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid body")
+	if !decodePost(w, r, &post) {
 		return
 	}
 	if post.ID == "" {
