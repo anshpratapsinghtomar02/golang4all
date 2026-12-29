@@ -71,7 +71,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		if options.paginated || options.search != "" {
 			handleFilteredPosts(w, r, options, db.Pool.Query)
 		} else {
-			handleGetPosts(w, r)
+			handleGetPosts(w, r, db.Pool.Query)
 		}
 	case http.MethodPost:
 		handleCreatePost(w, r)
@@ -84,8 +84,8 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func handleGetPosts(w http.ResponseWriter, r *http.Request) {
-	rows, err := db.Pool.Query(r.Context(),
+func handleGetPosts(w http.ResponseWriter, r *http.Request, query func(context.Context, string, ...any) (pgx.Rows, error)) {
+	rows, err := query(r.Context(),
 		`SELECT id, title, slug, content, section, image_url, created_at, updated_at
 		 FROM posts WHERE published = true ORDER BY created_at DESC`)
 	if err != nil {
@@ -102,6 +102,10 @@ func handleGetPosts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		posts = append(posts, p)
+	}
+	if err := rows.Err(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "row iteration failed")
+		return
 	}
 
 	w.WriteHeader(http.StatusOK)
